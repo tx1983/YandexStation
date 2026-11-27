@@ -117,6 +117,12 @@ class YandexGlagol:
                     result = {"status": data["status"]}
 
                     if vinsResponse := data.get("vinsResponse"):
+                        _LOGGER.debug(
+                            f"{self.name} <= local | vinsResponse: "
+                            + json.dumps(vinsResponse, ensure_ascii=False)
+                        )
+                        # raw response for parsers that need more than one field
+                        result["vins_response"] = vinsResponse
                         try:
                             # payload only in yandex module
                             if payload := vinsResponse.get("payload"):

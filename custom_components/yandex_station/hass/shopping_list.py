@@ -77,6 +77,7 @@ async def shopping_sync(hass: HomeAssistant, glagol: YandexGlagol):
 
         payload = {"command": "sendText", "text": "Что в списке покупок"}
         card = await glagol.send(payload)
+        _LOGGER.debug(f"shopping_sync card: {card}")
 
         while for_remove := shopping_for_remove(data, card["text"]):
             # не удаляет больше 5 элементов за раз
