@@ -631,6 +631,45 @@ class YandexQuasar(Dispatcher):
         resp = await r.json()
         return resp["alarms"]
 
+    async def get_notes(self) -> list[dict]:
+        """Alice notes and lists (same API as yandex.ru/alice web client).
+
+        Local glagol no longer returns Alice text answers (issue #631), so the
+        shopping list is read and changed through this cloud API.
+        """
+        r = await self.session.post(
+            "https://rpc.alice.yandex.ru/gproxy/get_notes",
+            json={},
+            headers=NOTES_HEADERS,
+        )
+        resp = await r.json()
+        return resp.get("notes") or []
+
+    async def get_shopping_note(self) -> dict | None:
+        notes = await self.get_notes()
+        for note in notes:
+            if note.get("title", "").strip().lower() == SHOPPING_LIST_TITLE:
+                return note
+        _LOGGER.warning(
+            "Shopping list note not found, available notes: %s",
+            [note.get("title") for note in notes],
+        )
+        return None
+
+    async def add_note_item(self, note_id: str, text: str):
+        await self.session.post(
+            "https://rpc.alice.yandex.ru/gproxy/create_subtask",
+            json={"note_id": note_id, "subtask": {"text": text}},
+            headers=NOTES_HEADERS,
+        )
+
+    async def delete_note_item(self, note_id: str, subtask_id: str):
+        await self.session.post(
+            "https://rpc.alice.yandex.ru/gproxy/delete_subtask",
+            json={"note_id": note_id, "subtask_id": subtask_id},
+            headers=NOTES_HEADERS,
+        )
+
     async def create_alarm(self, device: dict, alarm: dict) -> bool:
         alarm["device_id"] = device["quasar_info"]["device_id"]
         resp = await self.session.post(
@@ -671,6 +710,16 @@ ALARM_HEADERS = {
     "x-ya-app-type": "iot-app",
     "x-ya-application": '{"app_id":"unknown","uuid":"unknown","lang":"ru"}',
 }
+
+NOTES_HEADERS = {
+    "accept": "application/json",
+    "content-type": "application/json",
+    "origin": "https://yandex.ru",
+    "x-ya-app-type": "other",
+    "x-ya-application": '{"app_id":"unknown","uuid":"unknown","lang":"ru"}',
+}
+
+SHOPPING_LIST_TITLE = "список покупок"
 
 
 BOOL_CONFIG = {"да": True, "нет": False}

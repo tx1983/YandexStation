@@ -23,7 +23,6 @@ class YandexGlagol:
     ws: Optional[ClientWebSocketResponse] = None
 
     next_ping_ts: float = 0
-    trace_until: float = 0
     keep_task: Task | None = None
     update_handler: Callable = None
 
@@ -112,25 +111,12 @@ class YandexGlagol:
                 fails = 0  # any message - reset fails
 
                 # debug(msg.data)
-                if time.time() < self.trace_until:
-                    raw = msg.data
-                    n = (len(raw) + 299) // 300
-                    for i in range(n):
-                        _LOGGER.debug(
-                            f"{self.name} <= trace {i + 1}/{n} | {raw[i * 300 : (i + 1) * 300]}"
-                        )
 
                 request_id = data.get("requestId")
                 if request_id in self.waiters:
                     result = {"status": data["status"]}
 
                     if vinsResponse := data.get("vinsResponse"):
-                        _LOGGER.debug(
-                            f"{self.name} <= local | vinsResponse: "
-                            + json.dumps(vinsResponse, ensure_ascii=False)
-                        )
-                        # raw response for parsers that need more than one field
-                        result["vins_response"] = vinsResponse
                         try:
                             # payload only in yandex module
                             if payload := vinsResponse.get("payload"):
@@ -211,12 +197,6 @@ class YandexGlagol:
 
     async def send(self, payload: dict) -> Optional[dict]:
         _LOGGER.debug(f"{self.name} => local | {payload}")
-
-        if payload.get("command") == "sendText" and _LOGGER.isEnabledFor(
-            logging.DEBUG
-        ):
-            # temporary diagnostics: dump all incoming messages after sendText
-            self.trace_until = time.time() + 10
 
         request_id = str(uuid.uuid4())
 

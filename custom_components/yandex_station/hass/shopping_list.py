@@ -1,11 +1,10 @@
 import logging
-import re
 import uuid
 
 from homeassistant.components.shopping_list import ShoppingData
 from homeassistant.core import HomeAssistant
 
-from ..core.yandex_glagol import YandexGlagol
+from ..core.yandex_quasar import YandexQuasar
 
 try:
     from homeassistant.const import EVENT_SHOPPING_LIST_UPDATED
@@ -14,33 +13,19 @@ except ImportError:
 
 _LOGGER = logging.getLogger(__package__)
 
-RE_SHOPPING = re.compile(r"^\d+\) (.+)$", re.MULTILINE)
+
+def note_items(note: dict) -> dict[str, str]:
+    """Active (not done) items of Alice note: {text: subtask_id}, in note order."""
+    return {
+        item["text"]: item["subtask_id"]
+        for item in note.get("subtasks") or []
+        if item.get("text") and item.get("subtask_id") and not item.get("done")
+    }
 
 
-def shopping_for_remove(shopping_data: ShoppingData, alice_data: str) -> list[str]:
-    alice_items = RE_SHOPPING.findall(alice_data)
-    for_remove = [
-        alice_items.index(item["name"])
-        for item in shopping_data.items
-        if item["complete"] and item["name"] in alice_items
-    ]
-    return [str(i + 1) for i in sorted(for_remove)]
-
-
-def shopping_for_add(shopping_data: ShoppingData, alice_data: str) -> list[str]:
-    alice_items = RE_SHOPPING.findall(alice_data)
-    return [
-        item["name"]
-        for item in shopping_data.items
-        if not item["complete"]
-        and item["name"] not in alice_items
-        and not item["id"].startswith("alice")
-    ]
-
-
-def shopping_save(hass: HomeAssistant, shopping_data: ShoppingData, alice_data: str):
-    alice_items = RE_SHOPPING.findall(alice_data)
-
+def shopping_save(hass: HomeAssistant, shopping_data: ShoppingData, alice_items):
+    # items that came from Alice get "alice" id prefix, so they will not be
+    # added back to Alice if they are later removed there
     new_items = {
         name: {"name": name, "id": f"alice{uuid.uuid4().hex}", "complete": False}
         for name in alice_items
@@ -66,7 +51,7 @@ def shopping_save(hass: HomeAssistant, shopping_data: ShoppingData, alice_data: 
             )
 
 
-async def shopping_sync(hass: HomeAssistant, glagol: YandexGlagol):
+async def shopping_sync(hass: HomeAssistant, quasar: YandexQuasar):
     entries = hass.config_entries.async_entries("shopping_list")
     if not entries:
         return
@@ -75,25 +60,38 @@ async def shopping_sync(hass: HomeAssistant, glagol: YandexGlagol):
         # magic for support new version after HA 2026.5 and old version
         data = getattr(entries[0], "runtime_data", hass.data.get("shopping_list"))
 
-        payload = {"command": "sendText", "text": "Что в списке покупок"}
-        card = await glagol.send(payload)
-        _LOGGER.debug(f"shopping_sync card: {card}")
+        note = await quasar.get_shopping_note()
+        if note is None:
+            return
 
-        while for_remove := shopping_for_remove(data, card["text"]):
-            # не удаляет больше 5 элементов за раз
-            text = "Удали " + ", ".join(for_remove[:5])
-            await glagol.send({"command": "sendText", "text": text})
-            # обновим после изменений
-            card = await glagol.send(payload)
+        note_id = note["note_id"]
+        alice = note_items(note)
+        _LOGGER.debug(f"shopping_sync: Alice items {list(alice)}")
 
-        if for_add := shopping_for_add(data, card["text"]):
-            for item in for_add:
-                # плохо работает, если добавлять всё сразу через запятую
-                text = f"Добавь в список покупок {item}"
-                await glagol.send({"command": "sendText", "text": text})
-            # обновим после изменений
-            card = await glagol.send(payload)
+        changed = False
 
-        shopping_save(hass, data, card["text"])
+        # completed in HA => remove from Alice
+        for item in data.items:
+            if item["complete"] and item["name"] in alice:
+                await quasar.delete_note_item(note_id, alice[item["name"]])
+                changed = True
+
+        # new in HA (not from Alice) => add to Alice
+        for item in data.items:
+            if (
+                not item["complete"]
+                and item["name"] not in alice
+                and not item["id"].startswith("alice")
+            ):
+                await quasar.add_note_item(note_id, item["name"])
+                changed = True
+
+        if changed:
+            note = await quasar.get_shopping_note()
+            if note is None:
+                return
+            alice = note_items(note)
+
+        shopping_save(hass, data, list(alice))
     except Exception as e:
         _LOGGER.error("shopping_sync", exc_info=e)

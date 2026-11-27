@@ -877,6 +877,17 @@ class YandexStationBase(MediaBrowser, RestoreEntity):
         elif media_type == "brightness":
             await self._set_led(brightness=media_id)
             return
+        elif media_type == "shopping_list":
+            # синхронизация через облачные заметки Алисы, работает и без
+            # локального подключения (локально Алиса больше не отдаёт текст)
+            # media_id == "update" — легаси команда для интеграции Shopping List
+            coro = (
+                shopping_list.shopping_sync(self.hass, self.quasar)
+                if media_id == "update"
+                else todo_list.shopping_sync(self.hass, self.quasar, media_id)
+            )
+            await self.hass.async_create_background_task(coro, self.name)
+            return
         elif media_type == "visualization":
             await self._set_led(visualization=media_id)
             return
@@ -976,17 +987,6 @@ class YandexStationBase(MediaBrowser, RestoreEntity):
 
             elif media_type == "json":
                 payload = json.loads(media_id)
-
-            elif media_type == "shopping_list":
-                # media_id == "update" — легаси команда для интеграции Shopping List
-                coro = (
-                    shopping_list.shopping_sync(self.hass, self.glagol)
-                    if media_id == "update"
-                    else todo_list.shopping_sync(self.hass, self.glagol, media_id)
-                )
-
-                await self.hass.async_create_background_task(coro, self.name)
-                return
 
             elif media_type.startswith("question"):
                 card = await self.glagol.send({"command": "sendText", "text": media_id})
