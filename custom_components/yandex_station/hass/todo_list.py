@@ -4,7 +4,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from ..core.yandex_quasar import YandexQuasar
-from .alice_shopping import get_alice_shopping, key
+from .shopping_list import note_items
 
 _LOGGER = logging.getLogger(__package__)
 
@@ -35,13 +35,11 @@ async def get_todo_items(hass: HomeAssistant, entity_id: str) -> list[dict]:
 async def todo_save(hass: HomeAssistant, entity_id: str, alice_items: list[str]):
     items = await get_todo_items(hass, entity_id)
 
-    existing = {key(i["summary"]): i for i in items if i.get("summary")}
-    alice_keys = {key(i) for i in alice_items}
+    existing = {item.get("summary"): item for item in items if item.get("summary")}
 
     # Удаляем отсутствующие
-    for k, item in existing.items():
-        summary = item["summary"]
-        if k not in alice_keys:
+    for summary, item in existing.items():
+        if summary not in alice_items:
             uid = item.get("uid") or item.get("id") or item.get("item_id")
 
             if uid:
@@ -57,7 +55,7 @@ async def todo_save(hass: HomeAssistant, entity_id: str, alice_items: list[str])
 
     # Добавляем новые
     for summary in alice_items:
-        if key(summary) not in existing:
+        if summary not in existing:
             try:
                 await hass.services.async_call(
                     "todo",
@@ -72,66 +70,66 @@ async def todo_save(hass: HomeAssistant, entity_id: str, alice_items: list[str])
 async def shopping_sync(
     hass: HomeAssistant, quasar: YandexQuasar, entity_id: str
 ) -> None:
-    alice = get_alice_shopping(hass, quasar)
+    try:
+        # Элементы из списка Home Assistant
+        items = await get_todo_items(hass, entity_id)
 
-    async with alice.lock:
-        try:
-            # Элементы из списка Home Assistant
-            items = await get_todo_items(hass, entity_id)
+        note = await quasar.get_shopping_note()
+        if note is None:
+            return
 
-            alice_items = await alice.get_items()
-            if alice_items is None:
+        note_id = note["note_id"]
+        alice = note_items(note)  # {текст: subtask_id}
+        _LOGGER.debug(f"todo_sync: Alice items {list(alice)}")
+
+        store = Store(hass, STORE_VERSION, STORE_KEY)
+        store_data = await store.async_load() or {}
+
+        # Элементы ранее синхронизированные с алисой
+        previous_alice_items = set(store_data.get(entity_id) or [])
+        current_todo_items = {i["summary"] for i in items if i.get("summary")}
+
+        for_remove = set()
+
+        # Помечены как завершенные
+        for item in items:
+            summary = item.get("summary")
+            if summary in alice and item.get("status") == "completed":
+                for_remove.add(summary)
+
+        # Удалены пользователем из ToDo
+        for summary in previous_alice_items - current_todo_items:
+            if summary in alice:
+                for_remove.add(summary)
+
+        for summary in for_remove:
+            await quasar.delete_note_item(note_id, alice[summary])
+
+        # Добавляем новые элементы
+        for_add = [
+            summary
+            for item in items
+            if (summary := item.get("summary"))
+            and item.get("status", "needs_action") != "completed"
+            and summary not in alice
+            # раньше был у Алисы, но там его удалили
+            and summary not in previous_alice_items
+        ]
+        for summary in for_add:
+            await quasar.add_note_item(note_id, summary)
+
+        if for_remove or for_add:
+            note = await quasar.get_shopping_note()
+            if note is None:
                 return
-            alice_keys = {key(i) for i in alice_items}
+            alice = note_items(note)
 
-            store = Store(hass, STORE_VERSION, STORE_KEY)
-            store_data = await store.async_load() or {}
+        # Сохраняем изменения из Алисы в ToDo
+        await todo_save(hass, entity_id, list(alice))
 
-            # Элементы ранее синхронизированные с алисой
-            previous = {key(i) for i in store_data.get(entity_id) or []}
-            current = {key(i["summary"]) for i in items if i.get("summary")}
+        # Обновляем Store
+        store_data[entity_id] = list(alice)
+        await store.async_save(store_data)
 
-            for_remove = {}
-
-            # Помечены как завершенные
-            for item in items:
-                summary = item.get("summary")
-                if summary and item.get("status") == "completed":
-                    if key(summary) in alice_keys:
-                        for_remove[key(summary)] = summary
-
-            # Удалены пользователем из ToDo
-            for name in alice_items:
-                if key(name) in previous and key(name) not in current:
-                    for_remove[key(name)] = name
-
-            for name in for_remove.values():
-                await alice.remove_item(name)
-
-            # Добавляем новые элементы
-            for_add = [
-                summary
-                for item in items
-                if (summary := item.get("summary"))
-                and item.get("status", "needs_action") != "completed"
-                and key(summary) not in alice_keys
-                # раньше был у Алисы, но там его удалили
-                and key(summary) not in previous
-            ]
-            for name in for_add:
-                await alice.add_item(name)
-
-            if for_remove or for_add:
-                alice_items = await alice.get_items()
-                if alice_items is None:
-                    return
-
-            # Сохраняем изменения из Алисы в ToDo
-            await todo_save(hass, entity_id, alice_items)
-
-            # Обновляем Store
-            store_data[entity_id] = alice_items
-            await store.async_save(store_data)
-
-        except Exception as e:
-            _LOGGER.error("todo_sync", exc_info=e)
+    except Exception as e:
+        _LOGGER.error("todo_sync", exc_info=e)
