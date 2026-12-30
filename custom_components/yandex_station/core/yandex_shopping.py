@@ -16,6 +16,9 @@ from aiohttp import WSMsgType
 # product or a different quantity must never authorize a deletion.
 ALOE = re.compile(r"\bс алое\b")
 ACCUSATIVE = re.compile(r"([а-я]{2,})ую ([а-я]{2,})у")
+# Alice drops punctuation around a trailing integer piece count. Keep the
+# product, count, and unit intact; never strip punctuation globally.
+PIECE_COUNT = re.compile(r"(?P<product>.+?)(?:,)? (?P<count>[0-9]+) шт\.?")
 
 
 def item_key(name: str) -> str:
@@ -28,7 +31,10 @@ def item_key(name: str) -> str:
     words = "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать".split()
     numbers = {word: str(i) for i, word in enumerate(words)}
     numbers.update({"одна": "1", "две": "2"})
-    return " ".join(numbers.get(word, word) for word in name.split())
+    name = " ".join(numbers.get(word, word) for word in name.split())
+    if match := PIECE_COUNT.fullmatch(name):
+        return f"{match['product'].rstrip()} {match['count']} шт"
+    return name
 
 
 def parse_items(text: str) -> dict[str, str]:
